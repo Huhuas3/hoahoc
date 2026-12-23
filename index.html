@@ -624,6 +624,20 @@
     let isSubmitted = false;
     let workingData = [];
     let userAnswers = {}; // { qid: index } for mcq, { qid: {0: true/false,...} } for tf, { qid: 'val' } for short
+    let checkedShort = {}; // { qid: true } lưu trạng thái đã bấm nút "Kiểm tra" riêng từng câu Phần III
+
+    // Chuẩn hóa chuỗi đáp án trả lời ngắn (xóa khoảng trắng, đổi dấu phẩy -> dấu chấm, chữ thường)
+    function normalizeShortAnswer(str) {
+      if (str === undefined || str === null) return '';
+      return String(str).trim().replace(/\s+/g, '').replace(/,/g, '.').toLowerCase();
+    }
+
+    // Kiểm tra 1 câu trả lời ngắn đúng hay sai
+    function isShortAnswerCorrect(q, rawVal) {
+      const normalizedUser = normalizeShortAnswer(rawVal);
+      if (!normalizedUser) return false;
+      return q.answer.some(a => normalizeShortAnswer(a) === normalizedUser);
+    }
 
     // Hàm tráo ngẫu nhiên Fisher-Yates
     function shuffleArray(arr) {
@@ -706,6 +720,7 @@
     // Tráo đề & làm lại
     function shuffleAndRestart() {
       userAnswers = {};
+      checkedShort = {};
       isSubmitted = false;
       document.getElementById('scoreBadge').classList.add('hidden');
       prepareData(true);
@@ -729,7 +744,22 @@
     }
 
     function inputShort(qid, val) {
-      userAnswers[qid] = val.trim();
+      userAnswers[qid] = val;
+      // Nếu người dùng đang sửa lại sau khi đã kiểm tra riêng, reset trạng thái kiểm tra để họ bấm lại
+      if (checkedShort[qid] && !isSubmitted) {
+        delete checkedShort[qid];
+      }
+      updateProgress();
+    }
+
+    // Nút "Kiểm tra" riêng cho từng câu Phần III
+    function checkSingleShort(qid) {
+      const inputEl = document.getElementById(`short-input-${qid}`);
+      if (inputEl) {
+        userAnswers[qid] = inputEl.value;
+      }
+      checkedShort[qid] = true;
+      renderQuiz();
       updateProgress();
     }
 
@@ -749,7 +779,7 @@
           done += Object.keys(ans).length;
         } else if (q.type === 'short') {
           total += 1;
-          if (userAnswers[q.id] && userAnswers[q.id].length > 0) done += 1;
+          if (userAnswers[q.id] && String(userAnswers[q.id]).trim().length > 0) done += 1;
         }
       });
 
@@ -760,6 +790,12 @@
 
     // Nộp bài & Chấm điểm
     function submitQuiz() {
+      // Đồng bộ lại toàn bộ giá trị từ các ô input Phần III trước khi chấm
+      document.querySelectorAll('input[data-short-id]').forEach(el => {
+        const qid = el.getAttribute('data-short-id');
+        if (qid) userAnswers[qid] = el.value;
+      });
+
       isSubmitted = true;
       showGreenAnswers = true;
       // Cập nhật giao diện nút
@@ -786,8 +822,7 @@
           });
         } else if (q.type === 'short') {
           p3Tot++;
-          const val = (userAnswers[q.id] || '').trim().toLowerCase();
-          if (q.answer.some(a => a.toLowerCase() === val)) p3Ok++;
+          if (isShortAnswerCorrect(q, userAnswers[q.id])) p3Ok++;
         }
       });
 
@@ -981,8 +1016,18 @@
             </div>
         `;
         shorts.forEach((q, idx) => {
-          const val = userAnswers[q.id] || '';
-          const reveal = showGreenAnswers || isSubmitted;
+          const val = userAnswers[q.id] !== undefined ? String(userAnswers[q.id]) : '';
+          const hasChecked = isSubmitted || !!checkedShort[q.id];
+          const isCorrect = isShortAnswerCorrect(q, val);
+          const reveal = showGreenAnswers || hasChecked;
+
+          let inputBorderCls = 'border-slate-300 focus:border-emerald-500 bg-slate-50 text-slate-900';
+          if (hasChecked) {
+            inputBorderCls = isCorrect
+              ? 'border-emerald-600 bg-emerald-50 text-emerald-900'
+              : 'border-red-500 bg-red-50 text-red-900';
+          }
+
           html += `
             <div class="bg-white rounded-2xl p-4 sm:p-5 shadow-sm border border-slate-200/80 space-y-3">
               <div class="flex items-start justify-between gap-2">
@@ -993,17 +1038,29 @@
                   ${getTopicLabel(q.topic)}
                 </span>
               </div>
-              <div class="flex flex-col sm:flex-row sm:items-center gap-3">
-                <input type="text" value="${val.replace(/"/g, '&quot;')}"
+              <div class="flex flex-wrap items-center gap-2.5">
+                <input id="short-input-${q.id}" data-short-id="${q.id}" type="text"
+                  value="${val.replace(/"/g, '&quot;')}"
                   oninput="inputShort('${q.id}', this.value)"
-                  placeholder="Nhập đáp án số của bạn..."
-                  class="w-full sm:w-64 px-4 py-2.5 rounded-xl border-2 border-slate-300 focus:border-emerald-500 focus:outline-none text-sm font-semibold text-slate-900 bg-slate-50" />
-                ${reveal ? `
-                  <div class="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-emerald-50 border border-emerald-200 text-emerald-700 text-sm font-extrabold">
-                    <span>✓ Đáp án đúng:</span> ${q.displayAnswer}
-                  </div>
-                ` : ''}
+                  onchange="inputShort('${q.id}', this.value)"
+                  onkeydown="if(event.key==='Enter'){checkSingleShort('${q.id}');}"
+                  placeholder="Nhập đáp án (ví dụ: 4 hoặc 1,56)..."
+                  class="w-full sm:w-64 px-4 py-2.5 rounded-xl border-2 focus:outline-none text-sm font-semibold transition-colors ${inputBorderCls}" />
+                <button type="button" onclick="checkSingleShort('${q.id}')"
+                  class="px-4 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs sm:text-sm font-bold shadow-sm transition-all active:scale-95">
+                  Kiểm tra
+                </button>
+                ${hasChecked ? (
+                  isCorrect
+                    ? `<span class="inline-flex items-center gap-1 px-3 py-1.5 rounded-xl bg-emerald-100 text-emerald-800 border border-emerald-300 text-xs sm:text-sm font-bold">✅ Chính xác!</span>`
+                    : `<span class="inline-flex items-center gap-1 px-3 py-1.5 rounded-xl bg-red-100 text-red-700 border border-red-300 text-xs sm:text-sm font-bold">❌ Chưa đúng</span>`
+                ) : ''}
               </div>
+              ${reveal ? `
+                <div class="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-emerald-50 border border-emerald-200 text-emerald-700 text-sm font-extrabold">
+                  <span>✓ Đáp án đúng:</span> ${q.displayAnswer}
+                </div>
+              ` : ''}
             </div>
           `;
         });
